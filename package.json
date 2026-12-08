@@ -1,0 +1,29 @@
+{
+  "name": "peritafield-api",
+  "version": "2.0.0",
+  "description": "API REST de PeritaField: expedientes periciales, indicios, equipos, roles (perito, supervisor, analista) y notificaciones push (Express + MySQL)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:init": "node scripts/initDb.js",
+    "test": "node scripts/smokeTest.js",
+    "supervisor:create": "node scripts/createUser.js",
+    "user:create": "node scripts/createUser.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "firebase-admin": "^13.0.0",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
+    "mysql2": "^3.24.6"
+  }
+}

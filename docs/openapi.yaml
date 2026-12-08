@@ -1,0 +1,353 @@
+openapi: 3.0.3
+info:
+  title: PeritaField API
+  version: 2.0.0
+  description: |
+    API REST de PeritaField. Tres roles: **EXPERT** (perito), **SUPERVISOR** y **ANALYST** (analista).
+    Todo se limita al **equipo** de quien llama. Errores siempre como `{ "error": { "code", "message" } }`.
+    Abre este archivo en https://editor.swagger.io para verlo y probarlo.
+servers:
+  - url: https://TU-DOMINIO/api
+security:
+  - bearer: []
+tags:
+  - { name: Auth }
+  - { name: Equipo }
+  - { name: Expedientes }
+  - { name: Revisión }
+  - { name: Contacto y dispositivos }
+paths:
+  /health:
+    get:
+      summary: Estado de la API y la base
+      security: []
+      responses: { '200': { description: ok } }
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Crear cuenta. Envía `teamName` (crea equipo, queda SUPERVISOR) o `inviteCode` (se une; el rol sale del código)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201': { description: Cuenta creada con sesión iniciada, content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { description: INVITE_INVALID }
+        '409': { description: EMAIL_IN_USE }
+        '410': { description: INVITE_EXPIRED / INVITE_REVOKED / INVITE_EXHAUSTED }
+        '429': { description: TOO_MANY_ATTEMPTS }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Iniciar sesión
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties: { email: { type: string }, password: { type: string } }
+      responses:
+        '200': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '401': { description: INVALID_CREDENTIALS }
+        '403': { description: NOT_IN_TEAM (ya no pertenece a un equipo) }
+  /auth/join:
+    post:
+      tags: [Auth]
+      summary: Volver a unirse a un equipo con un código nuevo (quien fue quitado). El código debe ser de su mismo rol
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, inviteCode]
+              properties: { email: { type: string }, password: { type: string }, inviteCode: { type: string } }
+      responses:
+        '200': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '409': { description: ALREADY_IN_TEAM }
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Cambia un refresh token por tokens nuevos (rotación)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [refreshToken], properties: { refreshToken: { type: string } } }
+      responses:
+        '200': { description: ok }
+        '401': { description: INVALID_REFRESH }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Cierra la sesión
+      responses: { '204': { description: ok } }
+  /users/me:
+    get:
+      tags: [Auth]
+      summary: Perfil de quien llama (nombre, rol, equipo)
+      responses: { '200': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } } }
+  /users:
+    get:
+      tags: [Equipo]
+      summary: (SUPERVISOR) Personas de mi equipo, opcionalmente por rol (para elegir analista)
+      parameters:
+        - { name: role, in: query, schema: { type: string, enum: [EXPERT, SUPERVISOR, ANALYST] } }
+      responses:
+        '200': { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/User' } } } } }
+        '403': { description: FORBIDDEN }
+  /invitations/{code}:
+    get:
+      tags: [Equipo]
+      summary: Vista previa pública de un código (equipo y rol)
+      security: []
+      parameters: [ { name: code, in: path, required: true, schema: { type: string, example: PF-7K3M-9QX2 } } ]
+      responses:
+        '200': { description: ok, content: { application/json: { schema: { type: object, properties: { teamName: { type: string }, role: { type: string, enum: [EXPERT, ANALYST] } } } } } }
+        '404': { description: INVITE_INVALID }
+        '410': { description: INVITE_EXPIRED / INVITE_REVOKED / INVITE_EXHAUSTED }
+  /teams/me:
+    get:
+      tags: [Equipo]
+      summary: (SUPERVISOR) Mi equipo con miembros e invitaciones
+      responses: { '200': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Team' } } } } }
+  /teams/me/invitations:
+    post:
+      tags: [Equipo]
+      summary: (SUPERVISOR) Genera un código de invitación
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [EXPERT, ANALYST] }
+                validDays: { type: integer, enum: [1, 7, 30], default: 7 }
+                maxUses: { type: integer, enum: [1, 5, 10], default: 5 }
+      responses:
+        '201': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Invitation' } } } }
+        '409': { description: INVITE_LIMIT }
+  /teams/me/invitations/{id}:
+    delete:
+      tags: [Equipo]
+      summary: (SUPERVISOR) Revoca un código (idempotente)
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses: { '204': { description: ok }, '404': { description: NOT_FOUND } }
+  /teams/me/members/{id}:
+    delete:
+      tags: [Equipo]
+      summary: (SUPERVISOR) Quita a un miembro. Sus expedientes se conservan; un analista pierde sus asignaciones sin entregar
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses: { '204': { description: ok }, '400': { description: No se quita al supervisor }, '404': { description: USER_NOT_FOUND } }
+  /cases:
+    get:
+      tags: [Expedientes]
+      summary: Lista según el rol. Perito - los suyos; supervisor - los del equipo; analista - los asignados
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [OPEN, CLOSED, IN_ANALYSIS, CONCLUDED] } }
+        - { name: updatedSince, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Case' } } } } } }
+    post:
+      tags: [Expedientes]
+      summary: (EXPERT) Crea un expediente. Idempotente por `id`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCase' }
+      responses: { '201': { description: creado }, '200': { description: ya existía }, '403': { description: FORBIDDEN }, '409': { description: FOLIO_IN_USE / ID_IN_USE } }
+  /cases/{id}:
+    get:
+      tags: [Expedientes]
+      summary: Detalle con indicios. Supervisor y analista reciben además asignaciones y resultados (el analista, solo lo suyo)
+      parameters: [ { $ref: '#/components/parameters/CaseId' } ]
+      responses: { '200': { description: ok }, '404': { description: CASE_NOT_FOUND } }
+  /cases/{id}/evidences:
+    post:
+      tags: [Expedientes]
+      summary: (EXPERT) Registra un indicio (JSON o multipart con photos/audio). Idempotente por `id`
+      parameters: [ { $ref: '#/components/parameters/CaseId' } ]
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                id: { type: string, format: uuid }
+                capturedAt: { type: string, format: date-time }
+                latitude: { type: number }
+                longitude: { type: number }
+                accuracy: { type: number }
+                heading: { type: number }
+                description: { type: string }
+                audioDurationMs: { type: integer }
+                photos: { type: array, items: { type: string, format: binary } }
+                audio: { type: string, format: binary }
+                photosSha256: { type: array, items: { type: string } }
+                audioSha256: { type: string }
+      responses: { '201': { description: creado }, '200': { description: ya existía }, '409': { description: CASE_CLOSED }, '413': { description: FILE_TOO_LARGE }, '415': { description: UNSUPPORTED_FILE_TYPE }, '422': { description: HASH_MISMATCH } }
+  /cases/{id}/close:
+    post:
+      tags: [Expedientes]
+      summary: (EXPERT) Cierra el expediente (OPEN a CLOSED). Avisa por push al supervisor. Idempotente
+      parameters: [ { $ref: '#/components/parameters/CaseId' } ]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { closedAt: { type: string, format: date-time } } } } } }
+      responses: { '200': { description: ok } }
+  /cases/{id}/assignments:
+    post:
+      tags: [Revisión]
+      summary: (SUPERVISOR) Asigna un analista de su equipo. La primera asignación pasa a IN_ANALYSIS y avisa al analista
+      parameters: [ { $ref: '#/components/parameters/CaseId' } ]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [analystId], properties: { analystId: { type: string, format: uuid } } } } }
+      responses: { '201': { description: expediente actualizado }, '404': { description: USER_NOT_FOUND }, '409': { description: INVALID_STATE / ALREADY_ASSIGNED } }
+  /cases/{id}/deliver:
+    post:
+      tags: [Revisión]
+      summary: (ANALYST) Entrega sus resultados y avisa al supervisor. Idempotente
+      parameters: [ { $ref: '#/components/parameters/CaseId' } ]
+      responses: { '200': { description: ok }, '409': { description: INVALID_STATE } }
+  /cases/{id}/conclude:
+    post:
+      tags: [Revisión]
+      summary: (SUPERVISOR) Concluye cuando todos entregaron (IN_ANALYSIS a CONCLUDED) y avisa al perito. Idempotente
+      parameters: [ { $ref: '#/components/parameters/CaseId' } ]
+      responses: { '200': { description: ok }, '409': { description: INVALID_STATE / PENDING_DELIVERIES } }
+  /evidences/{id}/analyses:
+    post:
+      tags: [Revisión]
+      summary: (ANALYST asignado) Registra un resultado sobre un indicio. No se edita
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [type, conclusions], properties: { type: { type: string, maxLength: 50 }, conclusions: { type: string, maxLength: 5000 } } } } }
+      responses: { '201': { description: creado }, '409': { description: INVALID_STATE } }
+  /files/{id}:
+    get:
+      tags: [Expedientes]
+      summary: Descarga foto o audio si el expediente le corresponde al rol (admite Range)
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses: { '200': { description: archivo }, '206': { description: parcial }, '404': { description: FILE_NOT_FOUND } }
+  /contact:
+    post:
+      tags: [Contacto y dispositivos]
+      summary: Contáctame. Con sesión toma nombre y correo de la cuenta; sin sesión se piden `name` y `email`
+      security: [ {}, { bearer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                subject: { type: string, maxLength: 100 }
+                message: { type: string, maxLength: 2000 }
+                name: { type: string }
+                email: { type: string }
+      responses: { '201': { description: guardado }, '400': { $ref: '#/components/responses/Error' } }
+  /devices:
+    post:
+      tags: [Contacto y dispositivos]
+      summary: Asocia el token de FCM al usuario (al iniciar sesión). Idempotente
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [token], properties: { token: { type: string }, platform: { type: string, enum: [ANDROID, IOS] } } } } }
+      responses: { '204': { description: ok } }
+  /devices/{token}:
+    delete:
+      tags: [Contacto y dispositivos]
+      summary: Desasocia el dispositivo (al cerrar sesión). Idempotente
+      parameters: [ { name: token, in: path, required: true, schema: { type: string } } ]
+      responses: { '204': { description: ok } }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    CaseId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: object, properties: { code: { type: string }, message: { type: string } } } }
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string }
+        email: { type: string }
+        password: { type: string, minLength: 8 }
+        teamName: { type: string, description: 'Crear equipo (queda SUPERVISOR)' }
+        inviteCode: { type: string, example: PF-7K3M-9QX2, description: 'Unirse (el rol sale del código)' }
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string }
+        role: { type: string, enum: [EXPERT, SUPERVISOR, ANALYST] }
+        teamId: { type: string }
+        teamName: { type: string }
+    AuthResponse:
+      type: object
+      properties: { token: { type: string }, refreshToken: { type: string }, user: { $ref: '#/components/schemas/User' } }
+    Invitation:
+      type: object
+      properties:
+        id: { type: string }
+        code: { type: string }
+        role: { type: string, enum: [EXPERT, ANALYST] }
+        maxUses: { type: integer }
+        usedCount: { type: integer }
+        expiresAt: { type: string, format: date-time }
+        revokedAt: { type: string, format: date-time, nullable: true }
+    Team:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        members: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, email: { type: string }, role: { type: string }, joinedAt: { type: string, format: date-time } } } }
+        invitations: { type: array, items: { $ref: '#/components/schemas/Invitation' } }
+    CreateCase:
+      type: object
+      required: [title]
+      properties:
+        id: { type: string, format: uuid }
+        folio: { type: string }
+        title: { type: string, maxLength: 150 }
+        description: { type: string }
+        openedAt: { type: string, format: date-time }
+        latitude: { type: number }
+        longitude: { type: number }
+        accuracy: { type: number }
+    Case:
+      type: object
+      properties:
+        id: { type: string }
+        folio: { type: string }
+        title: { type: string }
+        status: { type: string, enum: [OPEN, CLOSED, IN_ANALYSIS, CONCLUDED] }
+        openedAt: { type: string, format: date-time }
+        closedAt: { type: string, format: date-time, nullable: true }
+        concludedAt: { type: string, format: date-time, nullable: true }
+        expertName: { type: string }
+        evidenceCount: { type: integer }
+        photoCount: { type: integer }
+        audioCount: { type: integer }
+        assignments: { type: array, description: 'Solo supervisor y analista', items: { type: object, properties: { analystId: { type: string }, analystName: { type: string }, assignedAt: { type: string }, deliveredAt: { type: string, nullable: true } } } }
